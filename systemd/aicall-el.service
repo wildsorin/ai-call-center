@@ -1,0 +1,9 @@
+[Unit]
+Description=KING aicall ElevenLabs (TwiML + stari Twilio)
+After=network.target
+[Service]
+ExecStart=/usr/bin/python3 /opt/smitline/aicall-el.py
+Restart=always
+User=root
+[Install]
+WantedBy=multi-user.target

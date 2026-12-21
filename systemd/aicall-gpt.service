@@ -1,0 +1,10 @@
+[Unit]
+Description=KING aicall - apeluri primite pe vocea GPT-Live (Andra), puntea Bluetooth
+After=network.target
+[Service]
+EnvironmentFile=/opt/smitline/.env
+ExecStart=/opt/smitline/.venv/bin/python /opt/smitline/aicall-gpt.py
+Restart=always
+User=root
+[Install]
+WantedBy=multi-user.target

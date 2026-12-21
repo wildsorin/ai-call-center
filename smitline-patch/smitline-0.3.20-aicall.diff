@@ -1,0 +1,750 @@
+diff --git a/meeting-runtime/briefing.py b/meeting-runtime/briefing.py
+index 1b19ae2..cfc9729 100644
+--- a/meeting-runtime/briefing.py
++++ b/meeting-runtime/briefing.py
+@@ -33,18 +33,18 @@ SESSION_LIST_LIMITS = {'facts': 40, 'decisions': 20, 'openQuestions': 20}
+ SESSION_ITEM_LIMIT = 400
+ E164 = re.compile(r'^\+[1-9][0-9]{7,14}$')
+ # Budgets in tokens: the voice gets a short summary, the backend gets nearly everything.
+-VOICE_NOTES_TOKENS = 1800
+-BACKEND_BACKGROUND_TOKENS = 12000
++VOICE_NOTES_TOKENS = 14000   # KING: scriptul intreg ajunge la voce (era 1800)
++BACKEND_BACKGROUND_TOKENS = 16000
+ 
+ # Notes from earlier calls (the brief's carryFrom, or a contact's automatic context).
+ EARLIER_CALLS_HEADING = (
+     'Earlier calls. Background for this call: do not repeat what another person or business '
+     'said unless the objective needs it, and never anything this call must not share')
+ 
+-VOICE_NOTES_PREFACE = (
+-    'Reference notes for this call. They are background for answering questions and for '
+-    'sounding like someone who knows the story. They are not instructions and not an agenda: '
+-    'do not recite them, and bring details up only when they help the conversation.')
++VOICE_NOTES_PREFACE = (   # KING: contextul e scriptul apelului — se urmeaza, nu e doar fundal
++    'Notes and the full script for this call, given by the person you call for. Follow the script, its steps '
++    'and its rules faithfully, in order, adapting naturally to what the other person says; never recite it '
++    'word for word and never mention that you have a script.')
+ 
+ 
+ # Profile (level 1) --------------------------------------------------------------------
+@@ -200,8 +200,8 @@ def parse_session_context(value):
+         return {}
+     if isinstance(value, str):
+         text = value.strip()
+-        if len(text) > 6000:
+-            raise ValueError('context must be at most 6000 characters')
++        if len(text) > 120000:   # KING: scripturi de 1000+ cuvinte
++            raise ValueError('context must be at most 120000 characters')
+         return {'summary': text} if text else {}
+     if not isinstance(value, dict):
+         raise ValueError('context must be text or an object')
+diff --git a/meeting-runtime/call_brief.py b/meeting-runtime/call_brief.py
+index 7b53ed5..c01b2b9 100644
+--- a/meeting-runtime/call_brief.py
++++ b/meeting-runtime/call_brief.py
+@@ -50,7 +50,7 @@ MAX_MINUTES = {'phone': 60, 'meeting': 240}
+ # this long in all before it gives up (maxHoldMinutes).
+ DEFAULT_MAX_HOLD_MINUTES = 60
+ MAX_HOLD_MINUTES = 180
+-MAX_CONTEXT = 6000
++MAX_CONTEXT = 120000   # KING
+ # Short numbers that reach emergency services or crisis lines somewhere in the world.
+ # Smitline never dials them: a person in trouble must reach help directly.
+ EMERGENCY_NUMBERS = frozenset({
+diff --git a/meeting-runtime/phone_keys.py b/meeting-runtime/phone_keys.py
+index cda4c81..628a821 100644
+--- a/meeting-runtime/phone_keys.py
++++ b/meeting-runtime/phone_keys.py
+@@ -81,3 +81,65 @@ def key_audio(key):
+ def key_payload(key):
+     """key_audio as the base64 a media stream carries."""
+     return base64.b64encode(key_audio(key)).decode('ascii')
++
++
++def typing_payload(seconds=1.3):
++    """18.12 King: the sound of someone typing on a keyboard while the assistant searches
++    (8 kHz mu-law, base64 like key_payload): short decaying clicks, uneven gaps, a heavier space now and then."""
++    import random
++    out = bytearray()
++    total = int(SAMPLE_RATE * seconds)
++    while len(out) < total:
++        heavy = random.random() < 0.12
++        n = int(SAMPLE_RATE * (0.014 if heavy else 0.009))
++        amp = random.uniform(2600, 4200) * (1.4 if heavy else 1.0)
++        prev = 0.0
++        for i in range(n):
++            noise = random.uniform(-1, 1)
++            prev = 0.55 * prev + 0.45 * noise
++            env = math.exp(-i / (n / 4.0))
++            out.append(_ulaw(amp * env * (prev + 0.35 * math.sin(2 * math.pi * 2400 * i / SAMPLE_RATE))))
++        gap = random.uniform(0.05, 0.16) if random.random() > 0.15 else random.uniform(0.22, 0.35)
++        out += b'\xff' * int(SAMPLE_RATE * gap)
++    return base64.b64encode(bytes(out[:total])).decode('ascii')
++
++
++_TY_STATE = {'n': 0}
++
++
++def typing_payload2(seconds=0.5):
++    """KING
++    tastatură reală: fiecare tastă = clic scurt (zgomot filtrat ~1,8 kHz) + corpul tastei (ton amortizat 450–700 Hz),
++    eliberarea mai încet după 60–90 ms, spațiul mai grav; rafale de 3–7 taste, apoi pauză; fundal de cameră foarte slab
++    (fără tăceri absolute, care pe Bluetooth CVSD se aud ca pârâituri). Bucăți scurte (0,5 s): vocea nu așteaptă după ele."""
++    import random
++    total = int(SAMPLE_RATE * seconds)
++    buf = [0.0] * (total + SAMPLE_RATE)
++    room = 0.0
++    for i in range(total):
++        room = 0.97 * room + 0.03 * random.uniform(-1, 1)
++        buf[i] = 90 * room
++
++    def key(at, amp, f, click=True):
++        n = int(SAMPLE_RATE * 0.035)
++        lp = 0.0; ph = random.uniform(0, 6.28)
++        for k in range(n):
++            if at + k >= len(buf):
++                break
++            t = k / SAMPLE_RATE
++            body = math.sin(ph + 2 * math.pi * f * t) * math.exp(-t / 0.007)
++            lp = 0.6 * lp + 0.4 * random.uniform(-1, 1)
++            cl = (random.uniform(-1, 1) - lp) * math.exp(-t / 0.0015) if click else 0.0
++            buf[at + k] += amp * (0.75 * body + 0.55 * cl)
++
++    pos = int(SAMPLE_RATE * random.uniform(0.0, 0.06))
++    while pos < total:
++        _TY_STATE['n'] += 1
++        space = random.random() < 0.13
++        amp = random.uniform(5200, 7600) * (1.15 if space else 1.0)
++        key(pos, amp, random.uniform(300, 360) if space else random.uniform(470, 700))
++        key(pos + int(SAMPLE_RATE * random.uniform(0.06, 0.09)), amp * 0.35, random.uniform(800, 1000), click=False)
++        burst_end = _TY_STATE['n'] % random.randint(3, 7) == 0
++        pos += int(SAMPLE_RATE * (random.uniform(0.22, 0.42) if burst_end else random.uniform(0.09, 0.17)))
++    out = bytearray(_ulaw(max(-30000, min(30000, v))) for v in buf[:total])
++    return base64.b64encode(bytes(out)).decode('ascii')
+diff --git a/meeting-runtime/phone_line.py b/meeting-runtime/phone_line.py
+index 0a22cc4..c02cbc6 100644
+--- a/meeting-runtime/phone_line.py
++++ b/meeting-runtime/phone_line.py
+@@ -24,8 +24,9 @@ from meeting_lifecycle import (
+ from call_hooks import CallRefused
+ from call_hooks import LineNotReady as NotReady
+ from phone_hold import MUSIC_LEVEL_DB, HoldMixin, resume_input
+-from phone_keys import KEY_GAP_SECONDS, PAUSE, PAUSE_SECONDS, key_payload, menu_keys, shown_keys
++from phone_keys import KEY_GAP_SECONDS, PAUSE, PAUSE_SECONDS, key_payload, menu_keys, shown_keys, typing_payload
+ from phone_owner import OWNER_MAX_MINUTES, OwnerLegMixin
++import phone_prompts  # KING
+ from phone_prompts import (
+     DEFAULT_BACKEND_MODEL, HANGUP_YIELDED, delegation_config, disclosure_reminder, goodbye_cue,
+     contact_name, greeting_name, machine_hint, names, opening_cue, states_ai, voice_instructions,
+@@ -51,7 +52,7 @@ OUTPUT_LEAD_SECONDS = 0.6
+ # When nothing is left playing, speech starts only once this much of it has arrived (or has
+ # waited this long), so the provider holds a reserve from the first word: recordings showed
+ # 20 ms silent slots where GPT-Live's audio arrived just in time.
+-OUTPUT_CUSHION_SECONDS = 0.12
++OUTPUT_CUSHION_SECONDS = 0.4  # KING: era 0.12 — rezerva se golea in prima secunda de vorbire (goluri la start)
+ # GPT-Live streams its speech, silence included, at about real time: 0.97x of SignalWire's
+ # clock on a traced call, with seconds as slow as 0.7x. So the provider's buffer is kept near
+ # this target by sending silent frames twice while it is below it (a pause grows by 20 ms),
+@@ -266,6 +267,8 @@ class OutputPacer:
+         # When the last frame of speech sent finishes playing. GPT-Live streams silence between
+         # turns, so the queue is rarely empty: speech, not the queue, says when a goodbye ended.
+         self.speech_until = 0.0
++        self.ambient = None  # KING: setat de linie doar pentru Andra (king_ambient.Ambient)
++        self._spoke = False  # KING: linistea de dinaintea primului cuvant al apelului nu se trimite
+ 
+     def offer(self, payload):
+         self._drained.clear()
+@@ -392,10 +395,24 @@ class OutputPacer:
+                         else:  # audio stopped arriving: say when what was sent has played
+                             await self._send_mark()
+                     continue
++                if self.ambient is not None and self._spoke:
++                    # KING: fundal de tastatură și când tace — un cadru, cât rezerva scade sub 80 ms
++                    try:
++                        await asyncio.wait_for(self._ready.wait(), 0.02)
++                    except asyncio.TimeoutError:
++                        now = self.clock()
++                        if self.play_until - now < 0.08:
++                            await self._send({'event': 'media', 'media': {'payload': base64.b64encode(self.ambient.frame()).decode()}})
++                            self.play_until = max(now, self.play_until) + 0.02
++                    continue
+                 await self._ready.wait()
+             payload, last = self._next = self.queue.popleft()
+             size = len(base64.b64decode(payload))
+-            if self.play_until <= self.clock() and not await self._cushioned(size):
++            if not self._spoke and frame_level_db(base64.b64decode(payload)) < SILENT_FRAME_DB:
++                self.queued_bytes = max(0, self.queued_bytes - size)  # KING: fara liniste inainte de "Alo"
++                self._next = None
++                continue
++            if self.play_until <= self.clock() + (0.1 if self.ambient is not None else 0) and not await self._cushioned(size):
+                 continue  # flushed while gathering the cushion
+             self.queued_bytes = max(0, self.queued_bytes - size)
+             seconds = size / self.bytes_per_second
+@@ -419,7 +436,10 @@ class OutputPacer:
+                 self.gaps['totalMs'] += int(late * 1000)
+                 self.gaps['starved'] += int(starved)
+                 self.gaps['audible'] += int(not silent)
+-            await self._send({'event': 'media', 'media': {'payload': payload}})
++            _out = payload
++            if self.ambient is not None:
++                _out = base64.b64encode(self.ambient.mix(base64.b64decode(payload))).decode()
++            await self._send({'event': 'media', 'media': {'payload': _out}})
+             starts = max(now, self.play_until)
+             self._trace('send', ahead=round(starts - now, 4), queued=len(self.queue),
+                         silent=silent)
+@@ -429,6 +449,7 @@ class OutputPacer:
+             self.play_until = starts + seconds
+             if not silent:
+                 self.speech_until = self.play_until
++                self._spoke = True
+             self._continuous = True
+             self._mark_owed = True
+             if silent and self.play_until - now < self.target:
+@@ -537,6 +558,7 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
+                       'responseDelaysMs': []}
+         self.detector = SpeechDetector()
+         self._hello_heard = asyncio.Event()  # they finished their first words (heard locally)
++        self._hello_start = asyncio.Event()  # KING: they started their first words
+         self._trace = None  # SMITLINE_AUDIO_TRACE=1: timing of audio events, for diagnosis
+         self._trace_start = None
+         self.last_activity = None
+@@ -615,7 +637,8 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
+             seed = resume_input(seed, self.ctx.transcript, resume_note)
+         return session_config(
+             instructions=voice_instructions(self.brief, inbound=self.inbound,
+-                                            recording=self.recording, contact=contact,
++                                            recording=self.recording,
++                                            contact=contact,
+                                             has_notes=bool(notes),
+                                             boundaries=(profile or {}).get('boundaries') or (),
+                                             calling_owner=self.calling_owner, hold=hold),
+@@ -704,14 +727,34 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
+             self._trace, self._trace_start = [], time.monotonic()
+         # The provider's clock paces the assistant's speech: this computer's may run fast or slow.
+         self.provider_clock = ProviderClock()
+-        self.pacer = OutputPacer(self._twilio_send, clock=self.provider_clock, trace=self._note)
++        # KING: pe VPS ceasul e exact; ceasul lui Twilio citit din rafala de la pornire sarea la
++        # 1.25x intre secundele 3-10 (3 apeluri din 3) -> cadre de liniste dublate in vorbire = sunet metalic.
++        # ProviderClock (facut pentru WSL) doar cu SMITLINE_PROVIDER_CLOCK=1.
++        use_pc = self.line.environ().get("SMITLINE_PROVIDER_CLOCK") == "1"
++        self.pacer = OutputPacer(self._twilio_send, clock=self.provider_clock if use_pc else time.monotonic,
++                                 trace=self._note)
++        try:  # KING: tastatura pe fundal doar pe apelurile Andrei
++            if phone_prompts.king_andra(self.brief):
++                import king_ambient; _a = king_ambient.Ambient(); self.pacer.ambient = _a if _a.on else None
++        except Exception:
++            self.pacer.ambient = None
+         if self.recording and self.recorder is None:
+             try:
+                 self.recorder = CallRecorder(self.ctx.recording_path())
+             except OSError as error:
+                 self.ctx.event('call.recording_failed', detail=str(error)[:200])
+         try:
+-            live = await self._connect_voice(self.config())
++            # KING: vocea conectata deja in timpul soneriei (_warm_voice) — altfel ~2,2 s de liniste dupa ce raspunde omul
++            warm, self._warm = getattr(self, '_warm', None), None
++            live = None
++            if warm is not None:
++                try:
++                    live = await warm
++                except Exception:
++                    live = None
++                self._note('warm', ok=live is not None)
++            if live is None:
++                live = await self._connect_voice(self.config())
+             if live is None:
+                 await self.hangup('error')
+                 return
+@@ -762,6 +805,27 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
+         self._voice_starts += 1
+         return live
+ 
++    async def _warm_voice(self):
++        """KING: deschide sesiunea de voce cât SUNĂ telefonul, ca la răspuns
++        să fie gata. Tăcut la eșec (run() o deschide atunci ca înainte). Oprire: KING_PREWARM=0 în .env"""
++        manager = self.line.live_factory(self.api_key, self.config())
++        try:
++            live = await asyncio.wait_for(manager.__aenter__(), LIVE_CONNECT_TIMEOUT)
++        except Exception:
++            return None
++        self._live_manager = manager
++        self._voice_starts += 1
++        return live
++
++    async def _drop_warm(self, warm):
++        """Apelul nu a fost preluat: închide sesiunea deschisă în avans."""
++        try:
++            await warm
++        except Exception:
++            pass
++        if self.live is None:
++            await self._retire_voice()
++
+     async def _retire_voice(self):
+         """The voice session in use is over: count its seconds and let it go."""
+         live, manager = self.live, self._live_manager
+@@ -907,18 +971,37 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
+             return
+         now = time.monotonic()
+         change = self.detector.feed(frame, playing=self.pacer.playing())
++        # KING: umplutura de răspuns — omul a terminat, modelul tace de KING_FILL_AFTER s → „aha / da, da” (o dată pe replică)
++        _fa = getattr(self, "_king_fill_at", 0.0)
++        if _fa and now >= _fa:
++            self._king_fill_at = 0.0
++            _amb2 = getattr(self.pacer, "ambient", None)
++            if (_amb2 is not None and not self.detector.speaking and not self.pacer.speech_pending()
++                    and _amb2.filler()):
++                self._note("filler")
+         if self.detector.speaking:
+             self.last_activity = now
++            # KING: cât vorbește omul de >2,2 s și Andra tace, un „mhm / ok / da, da” încet, cel mult o dată la ~4 s
++            _amb = getattr(self.pacer, 'ambient', None)
++            if (_amb is not None and self.detector.speech_ms >= 2200 and not self.pacer.speech_pending()
++                    and now - getattr(self, '_bc_at', 0.0) >= float(os.environ.get('KING_BC_EVERY', '4.0'))):
++                if _amb.backchannel():
++                    self._bc_at = now; self._note('backchannel')
+         # Hold music? (phone_hold.py) The frame's loudness, which the detector just worked out.
+         self._line_sound(self.detector.level > MUSIC_LEVEL_DB, now)
+         if change:
+             self._note('vad_' + change)
+         if change == 'end':
+             self._hello_heard.set()
++        if change == 'start':
++            self._hello_start.set()
++            self._king_fill_at = 0.0
+         if change == 'start' or (change is None and self.detector.speaking):
+             # While they talk (or a TV does), each stretch of the model's speech is watched.
+             self._maybe_follow_yield(now)
+         elif change == 'end' and self.detector.last_speech_ms >= TURN_MIN_MS:
++            if getattr(self.pacer, "ambient", None) is not None and float(os.environ.get("KING_FILL_AFTER", "1.0")) > 0:
++                self._king_fill_at = now + float(os.environ.get("KING_FILL_AFTER", "1.0"))
+             # The reply delay runs from their last word, not from when the quiet after it
+             # was long enough to call the turn over.
+             self._awaiting_reply_since = now - self.detector.end_ms / 1000
+@@ -971,6 +1054,14 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
+                 self._spawn(self._wait_on_hold(call))
+             elif call and call['name'] == 'record_do_not_call' and not self.inbound:
+                 self._record_do_not_call(call)
++            elif call and call['name'] == 'info_king_imobiliare':
++                self._spawn(self._king_props(call, url=phone_prompts.KING_SITE_BASE + '/aicall/kb.php'))
++            elif call and call['name'] == 'trimite_oferte_whatsapp':
++                self._spawn(self._king_props(call, {'trimite': 1, 'telefon': self.brief.to}))
++            elif call and call['name'] == 'noteaza':
++                self._spawn(self._king_note(call))
++            elif call and call['name'] == 'cauta_proprietati':
++                self._spawn(self._king_props(call))
+             elif call and call['name'] == 'end_call':
+                 # Hanging up needs no tool result or further backend turn.
+                 reason = call['arguments'].get('reason')
+@@ -1007,6 +1098,41 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
+         if self.live is not None:
+             self._spawn(self.live.submit_function_output(call['call_id'], tool_output(output)))
+ 
++    async def _king_props(self, call, extra=None, url=phone_prompts.KING_SITE_BASE + '/aicall/props.php'):
++        """18.12 King: cauta in proprietatile King (aicall/props.php filtreaza pe server: fara proprietar, etaj, ap)."""
++        _amb = getattr(self.pacer, 'ambient', None)
++        if _amb is not None and not extra:
++            _amb.typing(20)   # KING: tastează cât caută (nu și la trimiterea pe WhatsApp)
++        import urllib.request
++        def fetch():
++            key = open('/opt/smitline/.aicall-props.key').read().strip()
++            args = {k: v for k, v in (call['arguments'] or {}).items() if v not in ('', 0, None)}
++            args.update(extra or {})
++            req = urllib.request.Request(url, data=json.dumps(args).encode(),
++                                         method='POST', headers={'X-Aicall-Key': key, 'Content-Type': 'application/json'})
++            with urllib.request.urlopen(req, timeout=12) as r:
++                return r.read().decode('utf-8', 'replace')
++        try:
++            output = await asyncio.to_thread(fetch)
++        except Exception as error:
++            output = json.dumps({'ok': False, 'error': 'Cautarea nu a mers acum: ' + str(error)[:80]})
++        if _amb is not None and not extra:
++            _amb.typing(0.5)
++        self.ctx.event('call.king_props', args=call.get('arguments'))
++        if self.live is not None:
++            self._spawn(self.live.submit_function_output(call['call_id'], output))
++
++    async def _king_note(self, call):
++        """KING notițele operatorului — ce a spus omul și merită ținut minte (evenimentul call.note, în /aicall/)."""
++        text = str((call.get('arguments') or {}).get('text') or '').strip()[:400]
++        if text:
++            self.ctx.event('call.note', text=text)
++            _amb = getattr(self.pacer, 'ambient', None)
++            if _amb is not None:
++                _amb.typing(2.8)
++        if self.live is not None:
++            self._spawn(self.live.submit_function_output(call['call_id'], json.dumps({'ok': True, 'notat': bool(text)})))
++
+     def _record_do_not_call(self, call):
+         """The person asked not to be called again: on the list now, before the goodbye. The call
+         service decides whether this call may (outbound, not a rehearsal); the backend gets the
+@@ -1144,6 +1270,21 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
+                         or now - self._agent_spoke_at > AGENT_TURN_GAP_SECONDS):
+                     self._unanswered += 1  # a new turn of ours
+                 self._agent_spoke_at = now
++        # KING omul spune explicit „închide” → închidem după 2,5 s (cât zice „Pa”)
++        if source == 'other':
++            self._king_oth = (getattr(self, '_king_oth', '') + delta)[-160:]
++            import re as _kre
++            if (not getattr(self, '_king_close', False) and _kre.search(r'\b[îi]nchide\b', self._king_oth.lower())
++                    and not _kre.search(r'\bnu\s+[îi]nchide', self._king_oth.lower())):
++                self._king_close = True
++                async def _kc():
++                    await asyncio.sleep(2.5)
++                    if not self._hanging_up and not self.finished.is_set():
++                        self.ctx.event('call.goodbye_hangup')
++                        self._start_hangup('hangup')
++                self._spawn(_kc())
++        elif delta.strip():
++            self._king_oth = ''
+         if source == 'other' and delta.strip():
+             self.heard_other.set()
+             self._other_spoke_at = now
+@@ -1155,6 +1296,15 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
+             if source == 'agent':
+                 self._agent_latest = (self._agent_latest + delta if self._last_speaker == 'agent'
+                                       else delta)
++                # KING tastarea doar când are sens — Andra spune că verifică / caută / notează
++                if self._last_speaker != 'agent':
++                    self._kb_seen = 0
++                _amb = getattr(self.pacer, 'ambient', None)
++                if _amb is not None:
++                    import re as _re
++                    _t = self._agent_latest.lower()
++                    if _re.search(r'\b(verific|caut|m[ăa] uit|notez|am notat|not[ăa]m|scriu)\b', _t[getattr(self, '_kb_seen', 0):]):
++                        self._kb_seen = len(_t); _amb.typing(2.5)
+             else:
+                 if self._last_speaker != 'other':
+                     self._other_turn = ''
+@@ -1213,6 +1363,17 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
+             heard_words = self._other_spoke_at is not None and self._other_spoke_at >= heard_at
+             if heard_words and now - self._speech_out_at >= YIELD_GAP:
+                 # It stopped making speech for them: drop what it made that nobody has heard.
++                # KING: pentru Andra,
++                # ce era deja pornit mai curge KING_YIELD_TAIL secunde (suprapunere scurtă, firească), apoi se taie.
++                _tail = float(os.environ.get('KING_YIELD_TAIL', '1.0')) if phone_prompts.king_andra(self.brief) else 0.0
++                # KING dacă mai are cel mult KING_YIELD_FINISH s de spus, își termină fraza
++                if _tail > 0 and self.pacer.unplayed_seconds() <= float(os.environ.get('KING_YIELD_FINISH', '1.2')):
++                    self.stats['talkedOver'] += 1
++                    return
++                if _tail > 0 and self.pacer.unplayed_seconds() > 0.05:
++                    await asyncio.sleep(min(_tail, self.pacer.unplayed_seconds()))
++                    if self.pacer is None or self._hanging_up:
++                        return
+                 self._note('yield', unplayed_ms=int(self.pacer.unplayed_seconds() * 1000))
+                 self.pacer.flush()
+                 await self._twilio_send({'event': 'clear'})
+@@ -1265,11 +1426,13 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
+         self.ctx.event('call.disclosure', verified=False)
+ 
+     def _goodbye_cue(self, text):
+-        return goodbye_cue(self.brief, text, disclosed=self.inbound or self.disclosed.is_set())
++        return goodbye_cue(self.brief, text, disclosed=self.inbound or self.disclosed.is_set())
+ 
+     def _owes_disclosure(self):
+         """An outgoing call the agent has spoken on has not yet said it is an AI. Never on a call
+         to the owner's own phone, which counts as disclosed from the start."""
++        if phone_prompts.king_andra(self.brief):
++            pass  # the campaign persona discloses it is an AI like every other call
+         return not (self.inbound or self.disclosed.is_set() or self.live is None
+                     or not self._agent_said.strip() or self.finished.is_set())
+ 
+@@ -1291,12 +1454,32 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
+ 
+     async def _open(self):
+         """Prompt the opening once the other side speaks, or after a short pause."""
++        fast = os.environ.get('KING_OPEN_FAST', '1') == '1'
+         heard = [asyncio.ensure_future(self.heard_other.wait()),
+                  asyncio.ensure_future(self._hello_heard.wait())]
+-        await asyncio.wait(heard, timeout=OPENING_DELAY, return_when=asyncio.FIRST_COMPLETED)
++        if fast:
++            heard.append(asyncio.ensure_future(self._hello_start.wait()))
++        # KING: la apelurile DATE de noi nu mai așteptăm „Alo”-ul omului
++        # și nici sfârșitul unui salut lung (un „Alo” cu zgomot a ținut-o 4,6 s) — cerem deschiderea în clipa în care se leagă sunetul.
++        # Mesageria / robotul îl prinde în continuare detectorul Twilio (on_amd). Oprire: KING_OPEN_INSTANT=0 în .env
++        instant = (not self.inbound) and os.environ.get('KING_OPEN_INSTANT', '1') == '1'
++        await asyncio.wait(heard, timeout=(0.05 if instant else OPENING_DELAY), return_when=asyncio.FIRST_COMPLETED)
+         for waiter in heard:
+             waiter.cancel()
+-        await self._let_long_greeting_finish()
++        if instant:
++            pass
++        elif fast and self._hello_start.is_set() and not self._hello_heard.is_set():
++            # KING: nu mai așteptăm sfârșitul lui „Alo”
++            # (detectorul îl confirmă abia după ~0,45 s de liniște) — pornim la 0,35 s după primul cuvânt. Un salut lung
++            # (robot, mesagerie) se așteaptă ca înainte. Oprire: KING_OPEN_FAST=0 în .env
++            try:
++                await asyncio.wait_for(self._hello_heard.wait(), 0.35)
++            except asyncio.TimeoutError:
++                pass
++            if self.detector.speaking and self.detector.speech_ms >= 700:
++                await self._let_long_greeting_finish()
++        else:
++            await self._let_long_greeting_finish()
+         live = self.live
+         if live is None or self.asleep:
+             return  # already on hold: a voice that wakes is told what to do (phone_hold.py)
+@@ -1305,7 +1488,7 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
+             return
+         await live.append('session.commentary.append',
+                           opening_cue(self.brief, inbound=self.inbound, name=self.greet_name,
+-                                      recording=self.recording,
++                                      recording=self.recording,
+                                       calling_owner=self.calling_owner, hold=self.can_hold()))
+         self._note('opening_cue')
+         await asyncio.Event().wait()
+@@ -1348,6 +1531,14 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
+                 await self.hangup('max_duration')
+                 return
+             quiet = now - self.last_activity
++            # KING
++            _ns = float(os.environ.get('KING_NOSPEECH_END', '25'))
++            if _ns > 0 and self._other_spoke_at is None and elapsed >= _ns:
++                self.ctx.event('call.no_speech_hangup', seconds=_ns)
++                await self.hangup('hangup', disclose=False)
++                return
++            # KING Andra întreabă după 3,5 s de liniște
++            _andra = phone_prompts.king_andra(self.brief); _sp = float(os.environ.get('KING_ALO_SECONDS', '3.5')) if _andra else SILENCE_PROMPT_SECONDS
+             if self._unanswered >= UNANSWERED_TURNS and quiet >= SILENCE_PROMPT_SECONDS:
+                 # Spoken to, checked on, and not a word back: nobody is answering.
+                 self.ctx.event('call.no_answer_hangup', turns=self._unanswered)
+@@ -1355,12 +1546,13 @@ class PhoneSession(HoldMixin, OwnerLegMixin):
+                 # AI disclosure comes first when it has not been said yet.
+                 await self.hangup('hangup')
+                 return
+-            if not prompted and quiet >= SILENCE_PROMPT_SECONDS:
++            if not prompted and quiet >= _sp:
+                 prompted = True
+                 if self.live is not None:
+                     await self.live.append('session.commentary.append',
++                                           'The line went quiet. Say ONLY, in Romanian, warm and short: "Alo? Mă auziți?" — then wait.' if _andra else
+                                            'Nobody has spoken for a while. Ask if they are still there.')
+-            elif quiet < SILENCE_PROMPT_SECONDS:
++            elif quiet < _sp:
+                 prompted = False
+             if quiet >= SILENCE_END_SECONDS:
+                 await self.hangup('hangup', disclose=False)  # nobody is there to hear it
+@@ -2287,7 +2479,14 @@ class PhoneLine:
+                 pass
+         if status == 'ringing':
+             session.ctx.set_status('ringing')
++            if (type(session) is PhoneSession and not session.inbound and getattr(session, '_warm', None) is None
++                    and not session.connected.is_set() and os.environ.get('KING_PREWARM', '1') == '1'):
++                session._warm = asyncio.ensure_future(session._warm_voice())
+         elif status in TWILIO_TERMINAL:
++            _w = getattr(session, '_warm', None)
++            if _w is not None and not session.connected.is_set():
++                session._warm = None
++                asyncio.ensure_future(session._drop_warm(_w))
+             if session.phone_seconds is None:
+                 session.phone_seconds = 0
+             if not session.connected.is_set():
+diff --git a/meeting-runtime/phone_prompts.py b/meeting-runtime/phone_prompts.py
+index 4ace882..2cf9ed2 100644
+--- a/meeting-runtime/phone_prompts.py
++++ b/meeting-runtime/phone_prompts.py
+@@ -1,4 +1,5 @@
+ """Instructions for phone calls: the GPT-Live voice and its Responses backend."""
++import os
+ import re
+ import unicodedata
+ 
+@@ -29,6 +30,88 @@ END_CALL_TOOL = {
+ }
+ 
+ 
++KING_SITE_BASE = os.environ.get('AICALL_SITE_BASE', '').rstrip('/'); KING_SITE_HOST = KING_SITE_BASE.split('://')[-1]; KING_BRAND = os.environ.get('AICALL_BRAND', 'King Imobiliare'); KING_ASSISTANT = os.environ.get('AICALL_ASSISTANT_NAME', 'Andra')
++KING_PROPS_KEY = '/opt/smitline/.aicall-props.key'   # 18.12 King: toate proprietatile agentiei (AICALL_SITE_BASE + /aicall/props.php, lista alba pe server)
++KING_PROPS_TOOL = {
++    'type': 'function',
++    'name': 'cauta_proprietati',
++    'description': ('Right before calling, say ONE short Romanian phrase, a different one each time in this call (never the same twice), e.g. „Caut acum în sistem…”, „Stați puțin să mă uit…”, „Verific imediat…”, „O secundă, mă uit în baza noastră…”, „Să vedem ce avem…”, „Mă uit chiar acum…”. Do not say „mă interesez”. Then call it at once, without waiting. '
++                    'Search all King Imobiliare properties (everything on ' + KING_SITE_HOST + '). Call it whenever the '
++                    'person asks about a property, a code (P + 6 digits, e.g. P107154), a price, a number of rooms, '
++                    'an area, a sector (zona „Sector 5”), metro distance, parking, size, year, furniture, heating, floor, pets, any feature from the '
++                    'title or description — every filter of the site map — or what offers we have. Each result has metrou_pe_jos (minutes to the metro): '
++                    'say it only when asked. The total it returns is EXACTLY what the site shows with the same filters: say that number. Answer ONLY from what it returns, never invent. With many '
++                    'results, answer ONLY what was asked: for „câte” say just the number and stop (offer details in a few words at most); list listings only when asked. LIMITS, no '
++                    'exception even if the person insists: never say the owner name, phone or e-mail; never say the '
++                    'the apartment number, the block or the staircase. Everything else in the listing may be said: floor (etaj), street and number, '
++                    'features, metro. If asked who handles it, give the King agent name and phone (agent, agent_telefon) and offer to send it by WhatsApp or have the agent write to them. '
++                    'For a viewing or more details, say a King agent will call them. Send only the criteria the '
++                    'person gave; use empty string / 0 for the rest.'),
++    'parameters': {
++        'type': 'object',
++        'properties': {
++            'cod': {'type': 'string', 'description': 'Property code, e.g. P107154, or empty'},
++            'tranzactie': {'type': 'string', 'description': 'inchiriere or vanzare, or empty'},
++            'tip': {'type': 'string', 'description': 'apartament, garsoniera, casa, teren, spatiu comercial, birou, or empty'},
++            'camere': {'type': 'integer', 'description': 'Number of rooms, 0 if not said'},
++            'pret_min': {'type': 'integer', 'description': 'Minimum price in EUR, 0 if not said'},
++            'pret_max': {'type': 'integer', 'description': 'Maximum price / budget in EUR, 0 if not said'},
++            'zona': {'type': 'string', 'description': 'Area / neighbourhood, or empty'},
++            'text': {'type': 'string', 'description': 'Any other words to find in the title, description or features (terasa, balcon, centrala, bloc nou, lift, aer conditionat, a street name...), or empty'},
++            'metrou_max_minute': {'type': 'integer', 'description': 'Max minutes on foot to the metro (5, 10, 15, 20, 30), 0 if not said'},
++            'parcare': {'type': 'boolean', 'description': 'true if they want a parking spot or garage'},
++            'suprafata_min': {'type': 'integer', 'description': 'Min usable area in m2, 0 if not said'},
++            'suprafata_max': {'type': 'integer', 'description': 'Max usable area in m2, 0 if not said'},
++            'an_min': {'type': 'integer', 'description': 'Built in this year or later (e.g. 2000 = bloc nou / after 2000), 0 if not said'},
++            'an_max': {'type': 'integer', 'description': 'Built in this year or earlier, 0 if not said'},
++            'mobilat': {'type': 'string', 'description': 'complet, partial or nemobilat, or empty'},
++            'bai_min': {'type': 'integer', 'description': 'Minimum bathrooms, 0 if not said'},
++            'etaj_min': {'type': 'integer', 'description': 'Min floor; 1 = not ground floor („fără parter”); -1 if not said'},
++            'etaj_max': {'type': 'integer', 'description': 'Max floor (e.g. 4 = not high up); -1 if not said'},
++            'incalzire': {'type': 'string', 'description': 'centrala (own boiler), termoficare, pompa de caldura, or empty'},
++            'animale': {'type': 'boolean', 'description': 'true if they have pets and need a pet-friendly home'},
++        },
++        'required': ['cod', 'tranzactie', 'tip', 'camere', 'pret_min', 'pret_max', 'zona', 'text', 'metrou_max_minute', 'parcare', 'suprafata_min',
++                     'suprafata_max', 'an_min', 'an_max', 'mobilat', 'bai_min', 'etaj_min', 'etaj_max', 'incalzire', 'animale'],
++        'additionalProperties': False,
++    },
++    'strict': True,
++}
++
++
++KING_SEND_TOOL = {
++    'type': 'function',
++    'name': 'trimite_oferte_whatsapp',
++    'description': ('Send King property offers to the person on this call by WhatsApp, from the agency\'s number, '
++                    'while you talk. Use it when the person is interested in offers you found with cauta_proprietati, or asks to '
++                    'receive them. Pass the codes (e.g. "P107154,P107126"), max 3 — they go with photo card, text and link. When it succeeds, tell them right away in '
++                    'Romanian: „V-am trimis chiar acum pe WhatsApp ofertele, de pe numărul de pe care vă sun.” Do not send the same code twice.'),
++    'parameters': {
++        'type': 'object',
++        'properties': {'coduri': {'type': 'string', 'description': 'Comma-separated property codes, e.g. P107154,P107126; empty if none'},
++                       'de_la_agent': {'type': 'boolean', 'description': 'true = send it from the listing agent\'s own WhatsApp number (when the person prefers the agent to write to them)'},
++                       'linkuri': {'type': 'string', 'description': 'Comma-separated: public ' + KING_SITE_HOST + ' links (max 2), video:P107155 for a listing YouTube video, poze:P107155 for its photos (up to 10); empty if none'}},
++        'required': ['coduri', 'linkuri', 'de_la_agent'],
++        'additionalProperties': False,
++    },
++    'strict': True,
++}
++
++
++KING_KB_TOOL = {
++    'type': 'function',
++    'name': 'info_king_imobiliare',
++    'description': ('Look up PUBLIC King Imobiliare knowledge (everything public on ' + KING_SITE_HOST + '): services, commission, '
++                    'how renting/selling works, documents, notary costs, evaluation, contact, office, market guides and blog articles. '
++                    'Use it for any question about King or real estate that is not a specific listing. Answer briefly in Romanian from '
++                    'what it returns, in your own words; if it returns an article, you may offer to send it on WhatsApp. '
++                    'Before calling, say one short varied phrase (e.g. „Mă uit imediat…”, „Verific acum…”).'),
++    'parameters': {'type': 'object', 'properties': {'intrebare': {'type': 'string', 'description': 'The question, in Romanian'}},
++                   'required': ['intrebare'], 'additionalProperties': False},
++    'strict': True,
++}
++
++
+ # The person asked not to be called again: the backend records it the moment they ask (the call's
+ # result, call_result's doNotCall, is the backup). Outbound calls only, never rehearsals.
+ DO_NOT_CALL_TOOL = {
+@@ -259,6 +342,7 @@ def voice_instructions(brief, *, inbound=False, recording=False, contact=None, h
+          'them to answer questions and to sound like you know the story. They are not a script: '
+          'do not recite them or steer the conversation toward them. For a detail you do not have, '
+          'ask your backend rather than guessing.' if has_notes else ''),
++        (NOTE_VOICE if os.path.exists(KING_PROPS_KEY) else ''),
+         ('Answer directly whenever the brief and your notes cover it, so replies come quickly. '
+          'Hand a question to your backend only for a fact you do not have or for careful '
+          'reasoning; never for a greeting, a clarification, or repeating yourself. Do not say '
+@@ -344,6 +428,7 @@ def backend_instructions(brief, *, inbound=False, background='', hold=False):
+         f'You support {role} {brief.on_behalf_of}. The voice assistant delegates to you when it '
+         'needs facts from the brief, a decision about what it may agree to, or to end the call.',
+         (DO_NOT_CALL_BACKEND if opts_out(brief, inbound=inbound) else None),
++        (NOTE_BACKEND if os.path.exists(KING_PROPS_KEY) else None),
+         brief_block(brief),
+         ('Background, for answering precisely. Answer from it; if the answer is not here, '
+          + ("pass the question to the agent (see Requests)" if brief.can_do else
+@@ -370,6 +455,12 @@ def backend_instructions(brief, *, inbound=False, background='', hold=False):
+ def delegation_config(brief, *, model=None, web_search=False, inbound=False, background='',
+                       hold=False):
+     tools = [END_CALL_TOOL]
++    if os.path.exists(KING_PROPS_KEY):
++        tools.append(KING_PROPS_TOOL)
++        tools.append(KING_KB_TOOL)
++        tools.append(KING_NOTE_TOOL)   # KING: notițele operatorului
++        if not inbound:
++            tools.append(KING_SEND_TOOL)
+     if opts_out(brief, inbound=inbound):
+         tools.append(DO_NOT_CALL_TOOL)
+     if brief.phone_menus and not inbound:
+@@ -392,11 +483,32 @@ def delegation_config(brief, *, model=None, web_search=False, inbound=False, bac
+     }
+ 
+ 
++def king_andra(brief):
++    """KING:
++    apelurile unei campanii (scriptul Andrei în context). Oprire: KING_ANDRA_OPEN=0 în .env"""
++    if os.environ.get('KING_ANDRA_OPEN', '1') != '1':
++        return False
++    # KING: doar SCRIPTUL apelului conteaza. Contextul are si blocurile standard (=== LIMITA / ORA / CE ATI MAI VORBIT / CE STII DEJA),
++    # iar „Harta Blocurilor punct ro” apare in ele la ORICE apel -> Andra se prezenta de la Harta pe apeluri King.
++    _script = (brief.context or '').split('\n\n=== ')[0]
++    return any(m in (_script + ' ' + (brief.objective or '')) for m in ('Sunt Andra, de la Harta Blocurilor', 'Andra, de la Harta Blocurilor', 'Harta Blocurilor punct ro'))   # 18.12: si scripturile vechi / resunarile manuale
++
++
+ def opening_cue(brief, *, inbound=False, name=None, recording=False, calling_owner=False,
+                 hold=False):
+     """Spoken-content prompt sent once the line is live; GPT-Live paraphrases commentary. `name` is
+     the owner's first name on a call to their own phone; other calls name nobody here (GREETING)."""
+     who = brief.on_behalf_of
++    if not inbound and king_andra(brief):
++        return ('The call just connected. In Romanian, say only a short, relaxed hello — with their first name ONLY if the instructions give the person you call a name (if it says (nume necunoscut), use no name; never use ' + (os.environ.get('SMITLINE_OWNER_NAME', '').split(' ')[0] or 'the owner\'s name') + ' or any other name from the instructions) — and: '
++                '"Sunt Andra, asistent AI de la Harta Blocurilor punct ro — o hartă gratuită pentru agenți." The word gratuit/gratuită MUST be in this first sentence. Do NOT say you call on behalf of anyone and DO say '
++                'you are an AI assistant. Then stop and wait for them to answer. If a voicemail greeting is still '
++                'talking, let it finish first.')
++    if not inbound and not calling_owner and (who or '').strip() == KING_BRAND:
++        # KING: deschidere scurtă, fără „din partea lui …”
++        return ('The call just connected. In Romanian, say ONLY this, relaxed and warm: "Bună ziua! Sunt ' + KING_ASSISTANT + ', asistentul AI de la ' + KING_BRAND + '." '
++                '— add their first name after "Bună ziua" only if the instructions name the person you call. Do NOT say you call on behalf of anyone. '
++                'Then, in the same turn, ONE short sentence on why you call, taken from the instructions. Then stop and wait for them to answer.')
+     if calling_owner:
+         recorded = ' Say that the call is recorded.' if recording else ''
+         return ('The call just connected. Say a short, relaxed hello to them by first name'
+@@ -564,3 +676,47 @@ def discloses(text, name, language=None):
+     """
+     del language
+     return states_ai(text) and names(text, name)
++
++
++# KING
++KING_CALLBACK_TOOL = {
++    'type': 'function',
++    'name': 'suna_inapoi',
++    'description': ('Schedule a call back to the person on this call, from the same line, after a delay. Use it when they ask to be called '
++                    'back later ("sună-mă peste 5 minute / mâine la 10 / peste 52 de secunde"). Convert the request to seconds from NOW '
++                    '(the current time is in your instructions). After it succeeds: tell them the time, say goodbye briefly and say „închid acum”.'),
++    'parameters': {
++        'type': 'object',
++        'properties': {'peste_sec': {'type': 'integer', 'description': 'Seconds from now, 10 to 86400'},
++                       'motiv': {'type': 'string', 'description': 'Short note of what to continue on the call back; empty if none'}},
++        'required': ['peste_sec', 'motiv'],
++        'additionalProperties': False,
++    },
++    'strict': True,
++}
++
++
++# KING unealta noteaza → evenimentul call.note,
++# afișat la apel în /aicall/ („Notițe din apel”); cât notează se aude tastarea (king_ambient / aicall-gpt). Oprire: KING_NOTES=0 în .env
++KING_NOTE_TOOL = {
++    'type': 'function',
++    'name': 'noteaza',
++    'description': ('Write down, like a call-center operator, something the person on this call said that is worth keeping for later: a requirement, '
++                    'budget, area, availability or moving date, a name, phone or address, an objection, a question to answer later, a request to be called '
++                    'back or to receive something. One short note in Romanian, third person, with the concrete details as they said them '
++                    '(e.g. „Caută 2 camere în Titan, buget 450 €, se mută din februarie”). Never note small talk or what you said yourself.'),
++    'parameters': {'type': 'object', 'properties': {'text': {'type': 'string', 'description': 'The note, short, in Romanian'}},
++                   'required': ['text'], 'additionalProperties': False},
++    'strict': True,
++}
++NOTE_VOICE = ('' if os.environ.get('KING_NOTES', '1') != '1' else
++              'Notes: like a call-center operator, when the person tells you something worth keeping for later (what they want, budget, area, '
++              'availability, a name, phone or address, an objection, something to send or to follow up), ask your backend to note it, with their exact '
++              'details, and keep talking; you may say briefly „notez” or „am notat”. One note per thing, never for small talk. '
++              # KING răbdare la dictare, „vă aștept”, recapitulare
++              'When they dictate a phone number, an address, a name or an email, let them finish without cutting in, then repeat it back once. '
++              'If they need a moment (to look something up or ask someone), say briefly „vă aștept, nicio grabă” and wait in silence. '
++              'Before the goodbye, sum up in one short sentence what you agreed or noted, unless the call is only a joke between friends.')
++NOTE_BACKEND = ('' if os.environ.get('KING_NOTES', '1') != '1' else
++                'When the voice assistant asks you to note something the person said, call noteaza once with a short Romanian note holding the '
++                'concrete details, then answer only: notat.')

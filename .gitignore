@@ -1,0 +1,32 @@
+# environment and key files
+.env
+.env.*
+!.env.example
+.*key
+*.key
+.el-*
+.aicall-sync.json
+daemon.auth
+
+# call data, recordings, generated audio
+.smitline/
+el-calls/
+el-jobs/
+voice-samples/
+king-clips/
+vm_jingle.json
+*.wav
+*.mp3
+*.ulaw
+call.json
+events.jsonl
+audio-trace.jsonl
+analiza.json
+
+# python
+__pycache__/
+*.pyc
+.venv/
+
+# backups
+*.bak*

@@ -1,0 +1,18 @@
+AI call center glue for Smitline
+Copyright 2026 KINGIMOBILIARE.RO SRL
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This software builds on Smitline (https://github.com/kaelorlabs/smitline),
+Copyright its authors (kaelorlabs), licensed under the Apache License, Version 2.0.
+Smitline itself is not included in this repository.
+
+The file smitline-patch/smitline-0.3.20-aicall.diff modifies files of Smitline
+release 0.3.20 (commit 6e9124e): meeting-runtime/briefing.py, call_brief.py,
+phone_keys.py, phone_line.py and phone_prompts.py. The context and removed lines
+in that patch are Smitline's code; the added lines are changes made by
+KINGIMOBILIARE.RO SRL. A copy of Smitline with the patch applied is a modified
+version of Smitline and must say so, as section 4(b) of the License requires.
+
+The engine/ scripts import modules from a Smitline installation
+(voice_core, phone_prompts, barge_in) and run next to it; they are separate works.

@@ -1,0 +1,9 @@
+[Unit]
+Description=aicall: Smitline -> site (apeluri, transcrieri, inregistrari)
+After=network-online.target smitline.service
+[Service]
+ExecStart=/usr/bin/python3 /opt/smitline/aicall-sync.py
+Restart=always
+RestartSec=10
+[Install]
+WantedBy=multi-user.target
